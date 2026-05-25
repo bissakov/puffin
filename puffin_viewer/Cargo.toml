@@ -35,6 +35,7 @@ puffin_egui = { version = "0.30.0", path = "../puffin_egui", features = [
 puffin_http = { version = "0.17.0", path = "../puffin_http" }
 
 argh.workspace = true
+anyhow.workspace = true
 eframe = { workspace = true, features = [
     "default_fonts",
     "glow",
@@ -43,6 +44,8 @@ eframe = { workspace = true, features = [
 env_logger.workspace = true
 log.workspace = true
 rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

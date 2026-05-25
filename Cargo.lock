@@ -2388,6 +2388,7 @@ dependencies = [
 name = "puffin_viewer"
 version = "0.23.0"
 dependencies = [
+ "anyhow",
  "argh",
  "eframe",
  "env_logger",
@@ -2397,6 +2398,8 @@ dependencies = [
  "puffin_egui",
  "puffin_http",
  "rfd",
+ "serde",
+ "serde_json",
  "wasm-bindgen-futures",
 ]
 

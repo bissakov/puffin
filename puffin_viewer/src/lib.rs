@@ -9,6 +9,8 @@ use eframe::egui;
 use puffin::FrameView;
 use puffin_egui::MaybeMutRef;
 
+mod report;
+
 pub enum Source {
     None,
     Http(puffin_http::Client),
@@ -95,6 +97,37 @@ impl PuffinViewer {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn export_report_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .set_file_name("puffin_report.json")
+            .save_file()
+        {
+            let report = match report::ProfileReport::from_frame_view(&self.source.frame_view()) {
+                Ok(report) => report,
+                Err(error) => {
+                    self.error = Some(format!("Failed to build report: {error:#}"));
+                    return;
+                }
+            };
+
+            let file = match std::fs::File::create(&path) {
+                Ok(file) => file,
+                Err(error) => {
+                    self.error = Some(format!("Failed to create {}: {error:#}", path.display()));
+                    return;
+                }
+            };
+
+            if let Err(error) = serde_json::to_writer_pretty(file, &report) {
+                self.error = Some(format!("Failed to write {}: {error:#}", path.display()));
+            } else {
+                self.error = None;
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("puffin", &["puffin"])
@@ -163,6 +196,10 @@ impl PuffinViewer {
 
                     if ui.button("Save as…").clicked() {
                         self.save_dialog();
+                    }
+
+                    if ui.button("Export report as JSON…").clicked() {
+                        self.export_report_dialog();
                     }
 
                     if ui.button("Quit").clicked() {
