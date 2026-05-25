@@ -491,6 +491,8 @@ impl ProfilerUi {
             return;
         };
 
+        let frametime_stats = FrametimeStats::compute(frame_view);
+
         ui.horizontal(|ui| {
             let play_pause_button_size = Vec2::splat(24.0);
             let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space))
@@ -529,8 +531,61 @@ impl ProfilerUi {
                 });
             }
 
+            let fastest = frametime_stats
+                .as_ref()
+                .and_then(|s| s.fastest_frame.clone());
+            let jump_fastest = ui.add_enabled(
+                fastest.is_some(),
+                egui::Button::new("⏮ Fastest").min_size(Vec2::new(0.0, play_pause_button_size.y)),
+            );
+            if jump_fastest
+                .on_hover_text("Pause on the fastest frame since profiling started.")
+                .clicked()
+                && let Some(fastest) = fastest
+                && let Ok(unpacked) = fastest.unpacked()
+            {
+                self.pause_and_select(
+                    frame_view,
+                    SelectedFrames::from_vec1(frame_view.scope_collection(), vec1::vec1![unpacked]),
+                );
+            }
+
+            let slowest = frametime_stats
+                .as_ref()
+                .and_then(|s| s.slowest_frame.clone());
+            let jump_slowest = ui.add_enabled(
+                slowest.is_some(),
+                egui::Button::new("⏭ Slowest").min_size(Vec2::new(0.0, play_pause_button_size.y)),
+            );
+            if jump_slowest
+                .on_hover_text("Pause on the slowest frame since profiling started.")
+                .clicked()
+                && let Some(slowest) = slowest
+                && let Ok(unpacked) = slowest.unpacked()
+            {
+                self.pause_and_select(
+                    frame_view,
+                    SelectedFrames::from_vec1(frame_view.scope_collection(), vec1::vec1![unpacked]),
+                );
+            }
+
             frames_info_ui(ui, &frames);
         });
+
+        if let Some(stats) = &frametime_stats {
+            ui.horizontal(|ui| {
+                ui.label("Frametime:");
+                ui.monospace(format!(
+                    "avg {:>5.2} ms · p99 {:>5.2} ms · p99.9 {:>5.2} ms (over {} recent frames) · fastest {:>5.2} ms · slowest {:>5.2} ms",
+                    ns_to_ms(stats.avg_ns),
+                    ns_to_ms(stats.p99_ns),
+                    ns_to_ms(stats.p999_ns),
+                    stats.sample_size,
+                    ns_to_ms(stats.fastest_ns),
+                    ns_to_ms(stats.slowest_ns),
+                ));
+            });
+        }
 
         if frames.frames.len() == 1 {
             let frame = frames.frames.first();
@@ -891,4 +946,75 @@ fn max_num_latest_ui(ui: &mut egui::Ui, max_num_latest: &mut usize) {
         ui.label("Max latest frames to show:");
         ui.add(egui::Slider::new(max_num_latest, 1..=100).logarithmic(true));
     });
+}
+
+fn ns_to_ms(ns: NanoSecond) -> f64 {
+    ns as f64 * 1e-6
+}
+
+/// Summary statistics over the frames currently kept in memory.
+struct FrametimeStats {
+    /// Number of recent frames the percentiles were computed over.
+    sample_size: usize,
+    avg_ns: NanoSecond,
+    /// 99th percentile (top 1%) over `sample_size` recent frames.
+    p99_ns: NanoSecond,
+    /// 99.9th percentile (top 0.1%) over `sample_size` recent frames.
+    p999_ns: NanoSecond,
+    /// Duration of the fastest frame since profiling started.
+    fastest_ns: NanoSecond,
+    /// The fastest frame since profiling started, used by the "jump to fastest" button.
+    fastest_frame: Option<Arc<FrameData>>,
+    /// Duration of the slowest frame still in memory (recent or retained slow).
+    slowest_ns: NanoSecond,
+    /// The slowest frame still in memory, used by the "jump to slowest" button.
+    slowest_frame: Option<Arc<FrameData>>,
+}
+
+impl FrametimeStats {
+    fn compute(frame_view: &FrameView) -> Option<Self> {
+        let mut recent_durations: Vec<NanoSecond> = frame_view
+            .recent_frames()
+            .map(|f| f.duration_ns())
+            .collect();
+        if recent_durations.is_empty() {
+            return None;
+        }
+        recent_durations.sort_unstable();
+
+        let sample_size = recent_durations.len();
+        let sum: NanoSecond = recent_durations.iter().sum();
+        let avg_ns = sum / sample_size as NanoSecond;
+        let p99_ns = percentile(&recent_durations, 0.99);
+        let p999_ns = percentile(&recent_durations, 0.999);
+
+        let fastest_frame = frame_view.fastest_frame().cloned();
+        let fastest_ns = fastest_frame.as_ref().map_or(0, |f| f.duration_ns());
+
+        // Pick the slowest from `all_uniq` so historical peaks (kept in the slow set)
+        // are not lost once they roll out of the recent window.
+        let slowest_frame = frame_view
+            .all_uniq()
+            .max_by_key(|f| f.duration_ns())
+            .cloned();
+        let slowest_ns = slowest_frame.as_ref().map_or(0, |f| f.duration_ns());
+
+        Some(Self {
+            sample_size,
+            avg_ns,
+            p99_ns,
+            p999_ns,
+            fastest_ns,
+            fastest_frame,
+            slowest_ns,
+            slowest_frame,
+        })
+    }
+}
+
+/// `sorted` must be sorted ascending and non-empty. `q` is in [0.0, 1.0].
+fn percentile(sorted: &[NanoSecond], q: f64) -> NanoSecond {
+    let n = sorted.len();
+    let idx = ((n as f64 * q).floor() as usize).min(n - 1);
+    sorted[idx]
 }

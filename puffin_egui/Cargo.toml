@@ -21,6 +21,11 @@ include = [
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# Enables a native "Save as…" dialog for exporting the table view to a CSV file.
+file_dialog = ["dep:rfd"]
+
 [dependencies]
 egui.workspace = true
 egui_extras = { workspace = true, features = ["serde"] }
@@ -30,6 +35,7 @@ log-once.workspace = true
 natord.workspace = true
 parking_lot.workspace = true
 puffin = { version = "0.20.0", path = "../puffin", features = ["packing"] }
+rfd = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 time.workspace = true
 vec1.workspace = true

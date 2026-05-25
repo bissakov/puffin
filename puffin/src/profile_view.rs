@@ -18,6 +18,9 @@ pub struct FrameView {
     slowest_by_duration: BTreeSet<OrderedByDuration>,
     max_slow: usize,
 
+    /// The fastest frame so far, kept even after it leaves the recent frame window.
+    fastest_by_index: BTreeSet<OrderedByIndex>,
+
     /// Minimizes memory usage at the expense of CPU time.
     ///
     /// Only recommended if you set a large max_recent size.
@@ -41,6 +44,7 @@ impl Default for FrameView {
             slowest_by_index: BTreeSet::new(),
             slowest_by_duration: BTreeSet::new(),
             max_slow,
+            fastest_by_index: BTreeSet::new(),
             pack_frames: true,
             stats: Default::default(),
             scope_collection: Default::default(),
@@ -51,7 +55,9 @@ impl Default for FrameView {
 impl FrameView {
     /// Returns `true` if there are no recent or slowest frames.
     pub fn is_empty(&self) -> bool {
-        self.recent.is_empty() && self.slowest_by_duration.is_empty()
+        self.recent.is_empty()
+            && self.slowest_by_duration.is_empty()
+            && self.fastest_by_index.is_empty()
     }
 
     /// Returns the collection of scope details.
@@ -77,6 +83,7 @@ impl FrameView {
             self.recent.clear();
             self.slowest_by_index.clear();
             self.slowest_by_duration.clear();
+            self.fastest_by_index.clear();
         }
 
         if let Some(last) = self.recent.iter().last() {
@@ -101,6 +108,7 @@ impl FrameView {
             self.add_slow_frame(&new_frame);
         }
 
+        self.retain_fastest_frame(&new_frame);
         self.add_recent_frame(&new_frame);
     }
 
@@ -130,11 +138,31 @@ impl FrameView {
 
         while self.recent.len() > self.max_recent {
             if let Some(removed_frame) = self.recent.pop_front() {
-                // Only remove from stats if the frame is not present in slowest
-                if !self.slowest_by_index.contains(&removed_frame) {
+                // Only remove from stats if the frame is not retained elsewhere.
+                if !self.slowest_by_index.contains(&removed_frame)
+                    && !self.fastest_by_index.contains(&removed_frame)
+                {
                     self.stats.remove(&removed_frame.0);
                 }
             }
+        }
+    }
+
+    fn retain_fastest_frame(&mut self, new_frame: &Arc<FrameData>) {
+        let should_retain = self
+            .fastest_frame()
+            .is_none_or(|fastest| new_frame.duration_ns() < fastest.duration_ns());
+
+        if should_retain {
+            if let Some(removed_frame) = self.fastest_by_index.pop_first()
+                && self.recent.binary_search(&removed_frame).is_err()
+                && !self.slowest_by_index.contains(&removed_frame)
+            {
+                self.stats.remove(&removed_frame.0);
+            }
+
+            self.fastest_by_index
+                .insert(OrderedByIndex(new_frame.clone()));
         }
     }
 
@@ -163,11 +191,19 @@ impl FrameView {
         self.slowest_by_index.iter().map(|f| &f.0)
     }
 
+    /// The fastest frame so far.
+    pub fn fastest_frame(&self) -> Option<&Arc<FrameData>> {
+        self.fastest_by_index.first().map(|f| &f.0)
+    }
+
     /// All frames sorted chronologically.
     pub fn all_uniq(&self) -> impl Iterator<Item = &Arc<FrameData>> {
-        Itertools::merge(self.recent.iter(), self.slowest_by_index.iter())
-            .dedup()
-            .map(|f| &f.0)
+        Itertools::merge(
+            Itertools::merge(self.recent.iter(), self.slowest_by_index.iter()),
+            self.fastest_by_index.iter(),
+        )
+        .dedup()
+        .map(|f| &f.0)
     }
 
     /// Clean history of the slowest frames.
@@ -442,10 +478,52 @@ impl FrameStats {
     }
 }
 
-#[cfg(all(test, feature = "serialization"))]
+#[cfg(test)]
 mod tests {
-    use super::FrameView;
+    use std::{collections::BTreeMap, sync::Arc};
 
+    use super::FrameView;
+    use crate::{FrameData, StreamInfo, ThreadInfo};
+
+    fn frame(frame_index: u64, duration_ns: u64) -> Arc<FrameData> {
+        FrameData::new(
+            frame_index,
+            BTreeMap::from([(
+                ThreadInfo {
+                    start_time_ns: None,
+                    name: "test".to_owned(),
+                },
+                StreamInfo {
+                    range_ns: (frame_index * 1_000, frame_index * 1_000 + duration_ns),
+                    ..Default::default()
+                },
+            )]),
+            Vec::new(),
+            true,
+        )
+        .unwrap()
+        .into()
+    }
+
+    #[test]
+    fn retains_fastest_frame_after_it_leaves_recent_history() {
+        let mut view = FrameView::default();
+        view.set_max_recent(2);
+        view.set_max_slow(0);
+
+        for (index, duration_ns) in [(0, 100), (1, 50), (2, 80), (3, 40), (4, 70), (5, 90)] {
+            view.add_frame(frame(index, duration_ns));
+        }
+
+        let fastest = view.fastest_frame().unwrap();
+        assert_eq!(fastest.frame_index(), 3);
+        assert_eq!(fastest.duration_ns(), 40);
+
+        let frame_indices: Vec<_> = view.all_uniq().map(|frame| frame.frame_index()).collect();
+        assert_eq!(frame_indices, vec![3, 4, 5]);
+    }
+
+    #[cfg(feature = "serialization")]
     #[test]
     fn read_pfd4_file() -> anyhow::Result<()> {
         let mut file = std::fs::File::open("tests/data/capture_PFD4.puffin")?;
@@ -453,6 +531,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "serialization")]
     #[test]
     fn read_pfd3_file() -> anyhow::Result<()> {
         let mut file = std::fs::File::open("tests/data/capture_PFD3.puffin")?;
@@ -460,6 +539,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "serialization")]
     #[test]
     fn read_pfd2_file() -> anyhow::Result<()> {
         let mut file = std::fs::File::open("tests/data/capture_PFD2.puffin")?;
@@ -467,6 +547,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "serialization")]
     #[test]
     fn read_pfd1_file() -> anyhow::Result<()> {
         let mut file = std::fs::File::open("tests/data/capture_PFD1.puffin")?;

@@ -160,6 +160,49 @@ pub fn ui(
     scopes.sort_by_key(|(key, _)| *key);
     sort_order.sort_scopes(&mut scopes, scope_infos);
 
+    let visible_rows = || {
+        scopes.iter().filter_map(|(key, stats)| {
+            let scope_details = scope_infos.fetch_by_id(&key.id)?;
+            if !options.filter.is_empty() {
+                let mut matches = options.filter.include(&scope_details.function_name);
+                if let Some(scope_name) = &scope_details.scope_name {
+                    matches |= options.filter.include(scope_name);
+                }
+                if !matches {
+                    return None;
+                }
+            }
+            Some((scope_details, *stats))
+        })
+    };
+
+    ui.horizontal(|ui| {
+        if ui
+            .button("📋 Copy")
+            .on_hover_text("Copy the table to the clipboard, with columns separated by ';'")
+            .clicked()
+        {
+            ui.ctx().copy_text(format_rows(visible_rows()));
+        }
+
+        #[cfg(all(feature = "file_dialog", not(target_arch = "wasm32")))]
+        if ui
+            .button("💾 Export CSV…")
+            .on_hover_text("Save the table to a CSV file (';' separated)")
+            .clicked()
+        {
+            let text = format_rows(visible_rows());
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("CSV", &["csv"])
+                .set_file_name("puffin_stats.csv")
+                .save_file()
+                && let Err(err) = std::fs::write(&path, text)
+            {
+                log::error!("Failed to write CSV to {}: {err:#}", path.display());
+            }
+        }
+    });
+
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.spacing_mut().item_spacing.x = 16.0;
@@ -265,6 +308,84 @@ pub fn ui(
                 }
             });
     });
+}
+
+/// Field separator used for both clipboard copy and CSV export.
+const SEPARATOR: char = ';';
+
+/// Build a `;`-separated, RFC 4180-style table from the table view's rows.
+///
+/// Returns the same columns shown in the UI, in the same (already-sorted) order.
+fn format_rows<'a>(
+    rows: impl Iterator<Item = (&'a std::sync::Arc<ScopeDetails>, ScopeStats)>,
+) -> String {
+    let mut out = String::new();
+    write_row(
+        &mut out,
+        [
+            "Location",
+            "Function Name",
+            "Scope Name",
+            "Count",
+            "Size (bytes)",
+            "Total self time (ns)",
+            "Mean self time (ns)",
+            "Max self time (ns)",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    for (scope_details, stats) in rows {
+        let mean_ns = stats.total_self_ns / stats.count.max(1) as NanoSecond;
+        write_row(
+            &mut out,
+            [
+                scope_details.location(),
+                scope_details.function_name.to_string(),
+                scope_details
+                    .scope_name
+                    .as_ref()
+                    .map_or_else(String::new, |n| n.to_string()),
+                stats.count.to_string(),
+                stats.bytes.to_string(),
+                stats.total_self_ns.to_string(),
+                mean_ns.to_string(),
+                stats.max_ns.to_string(),
+            ]
+            .into_iter(),
+        );
+    }
+    out
+}
+
+fn write_row(out: &mut String, fields: impl Iterator<Item = String>) {
+    let mut first = true;
+    for field in fields {
+        if !first {
+            out.push(SEPARATOR);
+        }
+        first = false;
+        push_field(out, &field);
+    }
+    out.push('\n');
+}
+
+fn push_field(out: &mut String, field: &str) {
+    let needs_quoting = field
+        .chars()
+        .any(|c| c == SEPARATOR || c == '"' || c == '\n' || c == '\r');
+    if needs_quoting {
+        out.push('"');
+        for c in field.chars() {
+            if c == '"' {
+                out.push('"');
+            }
+            out.push(c);
+        }
+        out.push('"');
+    } else {
+        out.push_str(field);
+    }
 }
 
 #[derive(Default)]
